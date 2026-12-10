@@ -11,7 +11,8 @@ from PySide6.QtWidgets import (QApplication, QWidget, QLabel, QPushButton, QChec
     QVBoxLayout, QHBoxLayout, QTimeEdit, QComboBox, QSystemTrayIcon, QMenu,
     QMessageBox, QFrame, QGridLayout)
 
-VERSION = "1.0.0"
+VERSION = "1.0.1"
+TEST_OFF_MS = 5000
 CONFIG = Path(os.getenv("LOCALAPPDATA", str(Path.home()))) / "MonitorPilot" / "settings.json"
 DEFAULT = dict(start="05:00", end="15:00", days=list(range(7)), enabled=True,
                wake="Ctrl+Alt+F9", resume="Ctrl+Alt+F10", enforce=True,
@@ -105,6 +106,8 @@ class Pilot(QWidget):
         row = QHBoxLayout(); dash.addLayout(row)
         self.button(row,"Wake / override",self.wake,True)
         self.button(row,"Resume schedule",self.resume)
+        self.test_button = self.button(row,"Test off (5 sec)",self.test_off)
+        self.test_button.setToolTip("Briefly turn off all displays. Your wake shortcut ends the test early.")
         schedule = self.panel(root)
         self.label(schedule,"Weekly schedule")
         times = QHBoxLayout(); schedule.addLayout(times)
@@ -147,6 +150,10 @@ class Pilot(QWidget):
         self.hwnd = int(self.winId())
         self.native = Native(self); QApplication.instance().installNativeEventFilter(self.native)
         self.hotkeys_ok = self.register(self.cfg)
+        self.test_timer = QTimer(self)
+        self.test_timer.setSingleShot(True)
+        self.test_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self.test_timer.timeout.connect(self.finish_test)
         self.timer = QTimer(self); self.timer.timeout.connect(self.tick); self.timer.start(1000)
         # Start with a brief grace period so the user can see the controls.
         QTimer.singleShot(5000,self.tick)
@@ -159,6 +166,7 @@ class Pilot(QWidget):
         b = QPushButton(title); b.clicked.connect(callback)
         if primary: b.setObjectName("primary")
         layout.addWidget(b)
+        return b
     def check(self, layout, title, key):
         c = QCheckBox(title); c.setChecked(self.cfg[key]); layout.addWidget(c); return c
     def register(self,cfg):
@@ -175,17 +183,53 @@ class Pilot(QWidget):
         ok = self.user32.SendMessageTimeoutW(0xffff,0x0112,0xf170,2 if off else -1,2,150,ctypes.byref(result))
         self.requested_off = off
         return bool(ok)
+    def scheduled_off(self, window):
+        return bool(self.cfg["enabled"] and self.hotkeys_ok and window and self.override != window)
+    def test_off(self):
+        if self.test_timer.isActive() or not self.hotkeys_ok:
+            return
+        now = datetime.now()
+        if self.scheduled_off(active_window(now,self.cfg)):
+            self.tick()
+            return
+        self.test_timer.start(TEST_OFF_MS)
+        self.tick()
+        if not self.power(True):
+            self.finish_test()
+            QMessageBox.warning(self,"Display test","Windows did not confirm the display-off command. A wake command was sent.")
+    def finish_test(self):
+        self.test_timer.stop()
+        self.power(False)
+        # If the schedule began during the test, keep the displays awake so the
+        # user can see the result. Resume schedule restores the off interval.
+        window = active_window(datetime.now(),self.cfg)
+        if self.scheduled_off(window):
+            self.override = window
+        self.tick()
     def wake(self):
+        self.test_timer.stop()
         self.override = active_window(datetime.now(),self.cfg)
         self.power(False); self.tick()
     def resume(self):
+        if self.test_timer.isActive():
+            self.test_timer.stop()
+            self.power(False)
         self.override = None
         self.tick()
     def tick(self):
         now = datetime.now()
         window = active_window(now,self.cfg)
         if self.override != window: self.override = None
-        off = bool(self.cfg["enabled"] and self.hotkeys_ok and window and self.override is None)
+        off = self.scheduled_off(window)
+        testing = self.test_timer.isActive()
+        self.test_button.setEnabled(self.hotkeys_ok and not testing and not off)
+        if testing:
+            self.kernel.SetThreadExecutionState(0x80000001)
+            status = "Testing display standby"
+            self.status.setText(status)
+            self.next.setText("Automatically wakes after 5 seconds • " + self.cfg["wake"] + " wakes now")
+            self.tray.setToolTip("MonitorPilot — "+status)
+            return
         self.kernel.SetThreadExecutionState(0x80000000 | (1 if off and self.cfg["keep_awake"] else 0))
         if off:
             if not self.requested_off or (self.cfg["enforce"] and (now-self.last_off).total_seconds()>=5):
@@ -237,6 +281,7 @@ class Pilot(QWidget):
     def closeEvent(self,event):
         event.ignore(); self.hide()
     def quit(self):
+        self.test_timer.stop()
         self.timer.stop()
         self.power(False)
         self.kernel.SetThreadExecutionState(0x80000000)

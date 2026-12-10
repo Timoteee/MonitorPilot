@@ -1,6 +1,6 @@
 # MonitorPilot
 
-Windows display power scheduling by Timoteee. Version 1.0.0.
+Windows display power scheduling by Timoteee. Version 1.0.1.
 
 Turn all connected displays off on a weekly schedule without deliberately sleeping the PC.
 
@@ -15,6 +15,7 @@ python monitorpilot.py
 
 Default: every day, 5 AM–3 PM. Change the times, weekdays and shortcuts in the dashboard and select Save settings.
 
+- **Test off (5 sec):** Try standby and automatic wake without changing any saved settings. The wake shortcut ends the test early. If a scheduled off interval is already active, use Wake / override first. If the off interval starts mid-test, the app keeps the displays awake afterward until you resume scheduling or the interval ends.
 - Ctrl+Alt+F9: wake displays and override the current off interval.
 - Ctrl+Alt+F10: resume automatic scheduling.
 - Close the window to keep running in the notification area; use Exit from the tray to quit.
